@@ -1,0 +1,327 @@
+import { HR_KEYS, cacheHrCollection, clearHrLocalCache, emitHrStoreChange } from './hrStorage.js'
+import { SEED, ONBOARDING_ITEMS } from './hrSeed.js'
+import { PAYROLL_CONFIG } from './payrollConfig.js'
+import { buildSalaryRow, calculateReferralBonus, summarizePayroll } from './payrollCalculations.js'
+import { isLockedStatus } from './hrStatus.js'
+import { connectHrApi, markHrSeeded, pullHrSnapshot, pushHrKey } from '../../../services/hrApi.js'
+
+const cache = {}
+let remote = false
+let hydrateError = null
+const pushTimers = {}
+
+const asList = (value, fallback = []) => {
+    const source = Array.isArray(value) ? value : fallback
+    return (Array.isArray(source) ? source : []).filter((item) => item && typeof item === 'object')
+}
+
+const storageName = (key) => Object.keys(HR_KEYS).find((name) => HR_KEYS[name] === key)
+
+const fallbackFor = (key) => {
+    const name = storageName(key)
+    if (name === 'exit') return SEED.exits
+    return SEED[name]
+}
+
+const emptyFor = (key) => {
+    const seed = fallbackFor(key)
+    if (Array.isArray(seed)) return []
+    if (seed && typeof seed === 'object') {
+        return Object.fromEntries(
+            Object.entries(seed).map(([k, v]) => [k, Array.isArray(v) ? [] : v]),
+        )
+    }
+    return Array.isArray(seed) ? [] : {}
+}
+
+const read = (key, fallback) => {
+    if (!remote) {
+        throw new Error(hydrateError || 'HR API is not ready. Refresh after the API is available.')
+    }
+    if (cache[key] === undefined) {
+        cache[key] = Array.isArray(fallback) ? [] : (fallback && typeof fallback === 'object' ? emptyFor(key) : fallback)
+    }
+    if (Array.isArray(fallback)) {
+        const clean = asList(cache[key], [])
+        cache[key] = clean
+        return clean
+    }
+    return cache[key] && typeof cache[key] === 'object' ? cache[key] : fallback
+}
+
+const write = (key, value, sync = true) => {
+    if (!remote) {
+        throw new Error(hydrateError || 'HR API is not ready. Changes are not saved.')
+    }
+    const stored = Array.isArray(value) ? asList(value, []) : value
+    cache[key] = stored
+    cacheHrCollection(key, stored)
+    emitHrStoreChange()
+    if (sync) schedulePush(key, stored)
+}
+
+const schedulePush = (key, value) => {
+    window.clearTimeout(pushTimers[key])
+    pushTimers[key] = window.setTimeout(() => {
+        pushHrKey(key, value).catch((error) => {
+            console.error('HR API push failed', key, error)
+            hydrateError = error?.message || 'HR API push failed'
+            emitHrStoreChange()
+        })
+    }, 400)
+}
+
+const rememberRemote = (key, value) => {
+    if (Array.isArray(SEED[storageName(key)] || value)) {
+        cache[key] = asList(value, [])
+    } else {
+        cache[key] = value
+    }
+    cacheHrCollection(key, cache[key])
+}
+
+export function getHrHydrateError() {
+    return hydrateError
+}
+
+export function isHrRemoteReady() {
+    return remote
+}
+
+/**
+ * Load HR from the API. Fails loudly — no silent localStorage business SoT.
+ * @returns {Promise<true>}
+ */
+export async function hydrateHrStore() {
+    remote = false
+    hydrateError = null
+    try {
+        const connected = await connectHrApi()
+        if (!connected) {
+            throw new Error('HR API is not available. Sign in again or start the backend.')
+        }
+        const snapshot = await pullHrSnapshot()
+        Object.entries(snapshot.collections).forEach(([key, value]) => rememberRemote(key, value))
+        const hasRemoteRows = Object.values(snapshot.collections).some((value) => {
+            if (Array.isArray(value)) return value.length > 0
+            if (value && typeof value === 'object') {
+                return Object.values(value).some((part) => Array.isArray(part) && part.length > 0)
+            }
+            return false
+        })
+        if (!snapshot.seeded && !hasRemoteRows) {
+            // Empty campus stays empty — do not silently push hrSeed demo rows into PostgreSQL.
+            Object.values(HR_KEYS).forEach((key) => {
+                cache[key] = emptyFor(key)
+            })
+        }
+        if (!snapshot.seeded) {
+            await markHrSeeded()
+        }
+        remote = true
+        hydrateError = null
+        emitHrStoreChange()
+        return true
+    } catch (error) {
+        remote = false
+        hydrateError = error?.message || 'HR API failed to load'
+        clearHrLocalCache()
+        Object.keys(cache).forEach((key) => delete cache[key])
+        emitHrStoreChange()
+        throw error instanceof Error ? error : new Error(hydrateError)
+    }
+}
+
+export const getEmployees = () => read(HR_KEYS.employees, SEED.employees)
+export const getEmployee = (id) => getEmployees().find((item) => item?.id === id) || null
+export const saveEmployees = (rows) => write(HR_KEYS.employees, rows)
+
+export const getDocuments = () => read(HR_KEYS.documents, SEED.documents)
+export const saveDocuments = (rows) => write(HR_KEYS.documents, rows)
+
+export const getJobs = () => read(HR_KEYS.jobs, SEED.jobs)
+export const saveJobs = (rows) => write(HR_KEYS.jobs, rows)
+
+export const getCandidates = () => read(HR_KEYS.candidates, SEED.candidates)
+export const saveCandidates = (rows) => write(HR_KEYS.candidates, rows)
+
+export const getInterviews = () => read(HR_KEYS.interviews, SEED.interviews)
+export const saveInterviews = (rows) => write(HR_KEYS.interviews, rows)
+
+export const getOffers = () => read(HR_KEYS.offers, SEED.offers)
+export const saveOffers = (rows) => write(HR_KEYS.offers, rows)
+
+export const getOnboarding = () => read(HR_KEYS.onboarding, SEED.onboarding)
+export const saveOnboarding = (rows) => write(HR_KEYS.onboarding, rows)
+
+export const getObservations = () => read(HR_KEYS.observations, SEED.observations)
+export const saveObservations = (rows) => write(HR_KEYS.observations, rows)
+
+export const getShadow = () => read(HR_KEYS.shadow, SEED.shadow)
+export const saveShadow = (rows) => write(HR_KEYS.shadow, rows)
+
+export const getTraining = () => read(HR_KEYS.training, SEED.training)
+export const saveTraining = (rows) => write(HR_KEYS.training, rows)
+
+export const getLeaveBundle = () => {
+    const bundle = read(HR_KEYS.leave, SEED.leave)
+    if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) {
+        return { policies: [], requests: [] }
+    }
+    return {
+        ...bundle,
+        policies: asList(bundle.policies, []),
+        requests: asList(bundle.requests, []),
+    }
+}
+export const saveLeaveBundle = (value) => write(HR_KEYS.leave, value)
+
+export const getAttendance = () => read(HR_KEYS.attendance, SEED.attendance)
+export const saveAttendance = (rows) => write(HR_KEYS.attendance, rows)
+
+export const getPayrollBundle = () => read(HR_KEYS.payroll, SEED.payroll)
+export const savePayrollBundle = (value) => write(HR_KEYS.payroll, value)
+
+export const getPayslips = () => read(HR_KEYS.payslips, SEED.payslips)
+export const savePayslips = (rows) => write(HR_KEYS.payslips, rows)
+
+export const getAdvances = () => read(HR_KEYS.advances, SEED.advances)
+export const saveAdvances = (rows) => write(HR_KEYS.advances, rows)
+
+export const getReferrals = () => read(HR_KEYS.referrals, SEED.referrals)
+export const saveReferrals = (rows) => write(HR_KEYS.referrals, rows)
+
+export const getConcessions = () => read(HR_KEYS.concessions, SEED.concessions)
+export const saveConcessions = (rows) => write(HR_KEYS.concessions, rows)
+
+export const getDisciplinary = () => read(HR_KEYS.disciplinary, SEED.disciplinary)
+export const saveDisciplinary = (rows) => write(HR_KEYS.disciplinary, rows)
+
+export const getExits = () => read(HR_KEYS.exit, SEED.exits)
+export const saveExits = (rows) => write(HR_KEYS.exit, rows)
+
+export const getPerformance = () => read(HR_KEYS.performance, SEED.performance)
+export const savePerformance = (rows) => write(HR_KEYS.performance, rows)
+
+export const getNotifications = () => read(HR_KEYS.notifications, SEED.notifications)
+export const saveNotifications = (rows) => write(HR_KEYS.notifications, rows)
+
+export const getComms = () => read(HR_KEYS.comms, SEED.comms)
+export const saveComms = (rows) => write(HR_KEYS.comms, rows)
+
+export const getAnnouncements = () => read(HR_KEYS.announcements, SEED.announcements || [])
+export const saveAnnouncements = (rows) => write(HR_KEYS.announcements, rows)
+
+export const getClaims = () => read(HR_KEYS.claims, SEED.claims || [])
+export const saveClaims = (rows) => write(HR_KEYS.claims, rows)
+
+const pad2 = (n) => String(n).padStart(2, '0')
+
+/** Today's date as YYYY-MM-DD (local time). */
+export const todayIso = () => {
+    const d = new Date()
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
+
+/** Today's date as DD-MM-YYYY (local time), the format HR screens display. */
+export const todayDmy = () => {
+    const d = new Date()
+    return `${pad2(d.getDate())}-${pad2(d.getMonth() + 1)}-${d.getFullYear()}`
+}
+
+export const nextId = (prefix, rows) => {
+    const numbers = asList(rows, []).map((row) => Number(String(row.id).split('-').pop())).filter((n) => !Number.isNaN(n))
+    const next = (numbers.length ? Math.max(...numbers) : 0) + 1
+    return `${prefix}-${String(next).padStart(3, '0')}`
+}
+
+export const employeeName = (id) => getEmployee(id)?.name || id || '—'
+
+export const pushNotification = (notice) => {
+    const rows = getNotifications()
+    saveNotifications([{ id: nextId('HR-NTF', rows), isRead: false, postedBy: 'HR', notificationDate: todayDmy(), relatedDate: '', ...notice }, ...rows])
+}
+
+export const queueCommunication = ({ channel, subject, audience }) => {
+    const rows = getComms()
+    const record = {
+        id: nextId('COM', rows),
+        channel,
+        subject,
+        audience,
+        status: 'queued_stub',
+        at: new Date().toISOString(),
+    }
+    saveComms([record, ...rows])
+    return record
+}
+
+export const completionOf = (record) => {
+    const items = record?.checklist || []
+    if (!items.length) return 0
+    const done = items.filter((item) => item.status === 'Completed').length
+    return Math.round((done / items.length) * 100)
+}
+
+export const blankChecklist = () => ONBOARDING_ITEMS.map((label) => ({ label, status: 'Not Started' }))
+
+const monthRow = (employeeId, month, year) => {
+    const bundle = getPayrollBundle()
+    const months = Array.isArray(bundle?.months) ? bundle.months : []
+    return months.find((item) => item?.employeeId === employeeId && item.month === month && Number(item.year) === Number(year))
+        || { employeeId, month, year: Number(year), workingDays: 26, lates: 0, permission: 0, casualLeave: 0, otherLeave: 0, absent: 0, notPunched: 0, paymentStatus: 'Unpaid', bankRef: '', paymentDate: '', paymentMode: 'Bank Transfer' }
+}
+
+export const salaryRows = (month, year, filters = {}) => {
+    return asList(getEmployees(), [])
+        .filter((employee) => !filters.category || employee.category === filters.category)
+        .filter((employee) => !filters.department || employee.department === filters.department)
+        .filter((employee) => !filters.status || employee.status === filters.status)
+        .filter((employee) => !filters.search || `${employee.name} ${employee.id}`.toLowerCase().includes(String(filters.search).toLowerCase()))
+        .map((employee) => buildSalaryRow({
+            employee,
+            attendance: monthRow(employee.id, month, year),
+            advances: getAdvances(),
+            disciplinaryActions: getDisciplinary(),
+            month,
+            year,
+        }))
+}
+
+export const payrollSummary = (month, year) => summarizePayroll(salaryRows(month, year))
+
+export const upsertPayslip = (row, month, year) => {
+    const slips = getPayslips().filter((item) => !(item.employeeId === row.employeeId && item.month === month && Number(item.year) === Number(year)))
+    const slip = { ...row, month, year: Number(year), id: `PSL-${row.employeeId}-${month}-${year}` }
+    savePayslips([slip, ...slips])
+    return slip
+}
+
+export const ensurePayslips = (month, year) => {
+    salaryRows(month, year).forEach((row) => upsertPayslip(row, month, year))
+    return getPayslips().filter((item) => item.month === month && Number(item.year) === Number(year))
+}
+
+export const applyRevision = (revision) => {
+    if (revision.status !== 'Applied') return
+    const employees = getEmployees().map((employee) => (
+        employee.id === revision.employeeId
+            ? { ...employee, designation: revision.newDesignation, grossSalary: Number(revision.revisedGross) }
+            : employee
+    ))
+    saveEmployees(employees)
+}
+
+export const referralAmountFor = (grossSalary) => calculateReferralBonus(grossSalary)
+
+export const canMutate = (record) => (
+    !isLockedStatus(record?.status) && !isLockedStatus(record?.paymentStatus)
+)
+
+export const advanceNext = (status) => {
+    const flow = ['DRAFT', 'SUBMITTED', 'HR_REVIEW', 'FINANCE_REVIEW', 'JD_REVIEW', 'DIRECTOR_REVIEW', 'MD_REVIEW', 'APPROVED']
+    const index = flow.indexOf(status)
+    return index >= 0 && index < flow.length - 1 ? flow[index + 1] : status
+}
+
+export { PAYROLL_CONFIG }
