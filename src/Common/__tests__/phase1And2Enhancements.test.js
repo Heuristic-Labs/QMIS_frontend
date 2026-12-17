@@ -6,7 +6,7 @@ import {
     canUserActOnTier,
     getCurrentTierInfo,
     applyWorkflowDecision
-} from '../Approvals/approvalEngine.js'
+} from '../approvals/approvalEngine.js'
 
 import {
     getActivities,

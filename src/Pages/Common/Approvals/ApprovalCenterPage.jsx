@@ -1,4 +1,4 @@
-import CampusApprovalsInbox from '../../../Common/Approvals/CampusApprovalsInbox'
+import CampusApprovalsInbox from '../../../Common/approvals/CampusApprovalsInbox'
 import IntegrationNotice from '../../../Common/ui/IntegrationNotice'
 import { canUseApprovalsApi } from '../../../services/approvalsApi'
 
