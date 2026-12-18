@@ -14,4 +14,4 @@ npm run build
 
 Set `VITE_API_BASE_URL` to the deployed API (`QMIS_backend`) host.
 
-Synced from monorepo commit: 189cf71
+Synced from monorepo commit: 9aaf4b3
