@@ -82,6 +82,7 @@ backend/**/__pycache__/
 backend/**/*.py[cod]
 backend/**/*.egg-info/
 backend/.pytest_cache/
+.pytest_cache/
 backend/.mypy_cache/
 backend/.ruff_cache/
 backend/.coverage
@@ -154,3 +155,15 @@ __pycache__/
 
 # eSSL hand-off documents contain device/server logins and phone numbers; keep out of git
 /ESSL*.docx
+
+# Client workbooks, mapping uploads and local agent logs stay on disk, never in git
+/Card Details and Basic Information*.xlsx
+/QMIS_CLIENT_EASY_DATA_ENTRY_FORM_FILLED*.xlsx
+/QMIS_pending_biometric_mapping_upload.csv
+/*.log.txt
+/QMIS_School_Biometric_Simple_Steps.pdf
+/_verify_npm_build.txt
+/backend/_verify_pytest.txt
+
+# Local client-handover build workspace (demo login values live in capture script)
+/documentation/client-handover/
